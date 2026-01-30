@@ -1,0 +1,842 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Matrix PDF Viewer</title>
+    <!-- PDF.js via CDN -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script>
+        // Set worker source for PDF.js
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    </script>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Matrix Theme Base */
+        body {
+            background-color: #000;
+            color: #0f0;
+            cursor: default; /* Fallback */
+        }
+
+        /* Custom scrollbar for the viewer container */
+        #pdf-container::-webkit-scrollbar {
+            width: 10px;
+            height: 10px;
+        }
+        #pdf-container::-webkit-scrollbar-track {
+            background: #000;
+            border-left: 1px solid #003300;
+        }
+        #pdf-container::-webkit-scrollbar-thumb {
+            background: #004400;
+            border: 1px solid #0f0;
+            border-radius: 0px;
+        }
+        #pdf-container::-webkit-scrollbar-thumb:hover {
+            background: #006600;
+            box-shadow: 0 0 5px #0f0;
+        }
+        
+        .drag-active {
+            background: rgba(0, 50, 0, 0.8) !important;
+            border-color: #0f0 !important;
+            box-shadow: 0 0 20px #0f0;
+            transform: scale(1.02);
+        }
+
+        .loading-spinner {
+            border: 4px solid #002200;
+            border-top: 4px solid #0f0;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+            box-shadow: 0 0 10px #0f0;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        /* Magnifier Lens Styles - 3D/Hacker Effect */
+        #magnifier {
+            /* Default Circle Dimensions */
+            width: 220px;
+            height: 220px;
+            border-radius: 50%;
+            
+            /* Matrix Glass Effect */
+            border: 2px solid #0f0;
+            box-shadow: 
+                0 0 15px #0f0, 
+                inset 0 0 20px rgba(0, 255, 0, 0.2);
+            pointer-events: none; 
+            transform: translate(-50%, -50%); 
+            z-index: 100;
+            background: #000;
+            transition: width 0.2s, height 0.2s, border-radius 0.2s;
+            overflow: hidden;
+        }
+
+        /* Scanline effect for the magnifier */
+        #magnifier::after {
+            content: " ";
+            display: block;
+            position: absolute;
+            top: 0;
+            left: 0;
+            bottom: 0;
+            right: 0;
+            background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 255, 0, 0.1) 50%), linear-gradient(90deg, rgba(255, 0, 0, 0.06), rgba(0, 255, 0, 0.02), rgba(0, 0, 255, 0.06));
+            z-index: 2;
+            background-size: 100% 2px, 3px 100%;
+            pointer-events: none;
+        }
+
+        .btn-active {
+            background-color: #003300 !important;
+            color: #0f0 !important;
+            border-color: #0f0 !important;
+            box-shadow: 0 0 8px #0f0;
+        }
+        
+        /* Night Mode Styles override */
+        .night-mode-active canvas {
+            filter: invert(1) hue-rotate(180deg);
+        }
+        /* Keep UI dark in night mode, just invert PDF */
+        .night-mode-active #pdf-container {
+            background-color: rgba(0, 0, 0, 0.9); /* Slight transparency for rain */
+        }
+
+        /* Matrix Canvas Background */
+        #matrix-canvas {
+            position: fixed; /* Fixed to cover entire screen including header */
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 0;
+            opacity: 0.4;
+            pointer-events: none;
+        }
+
+        /* Hacker Card Glow */
+        .hacker-card {
+            background: rgba(0, 10, 0, 0.9);
+            border: 1px solid #004400;
+            box-shadow: 0 0 10px rgba(0, 255, 0, 0.1);
+        }
+        .hacker-card:hover {
+            border-color: #0f0;
+            box-shadow: 0 0 20px rgba(0, 255, 0, 0.4);
+        }
+
+        /* Toolbar styles */
+        .hacker-btn {
+            background-color: #000;
+            border: 1px solid #004400;
+            color: #00aa00;
+            transition: all 0.2s ease-in-out;
+            position: relative; /* Essential for z-index to work */
+        }
+        .hacker-btn:hover:not(:disabled) {
+            background-color: #002200 !important;
+            color: #0f0 !important;
+            border-color: #0f0 !important;
+            box-shadow: 0 0 15px #0f0 !important; /* Stronger glow */
+            text-shadow: 0 0 5px #0f0;
+            z-index: 20; /* Bring to front on hover */
+        }
+        /* Make SVGs glow on hover */
+        .hacker-btn:hover:not(:disabled) svg {
+            filter: drop-shadow(0 0 3px #0f0);
+        }
+        
+        .hacker-btn:disabled {
+            opacity: 0.3;
+            cursor: not-allowed;
+            z-index: 0;
+        }
+
+        /* Constant Glow Animation for signature */
+        @keyframes constant-glow {
+            0% { text-shadow: 0 0 5px #0f0; opacity: 0.8; }
+            50% { text-shadow: 0 0 20px #0f0, 0 0 30px #0f0; opacity: 1; }
+            100% { text-shadow: 0 0 5px #0f0; opacity: 0.8; }
+        }
+        .text-glow-animated {
+            animation: constant-glow 2s infinite ease-in-out;
+            color: #0f0;
+        }
+
+        /* Custom Tooltip */
+        #system-tooltip {
+            position: fixed;
+            background: rgba(0, 20, 0, 0.95);
+            border: 1px solid #0f0;
+            color: #0f0;
+            padding: 4px 8px;
+            font-size: 12px;
+            font-family: monospace;
+            pointer-events: none;
+            z-index: 1000;
+            box-shadow: 0 0 10px #0f0;
+            transform: translate(10px, 10px); /* Offset from cursor */
+            display: none;
+            white-space: nowrap;
+        }
+    </style>
+</head>
+<body class="bg-black h-screen flex flex-col font-mono text-green-500 overflow-hidden transition-colors duration-300">
+
+    <!-- Global Matrix Rain Background -->
+    <canvas id="matrix-canvas"></canvas>
+
+    <!-- System Tooltip -->
+    <div id="system-tooltip"></div>
+
+    <!-- Header / Toolbar (Transparent to show rain) -->
+    <!-- Changed bg-black/85 to bg-black/20 and backdrop-blur-sm to backdrop-blur-md for better visibility -->
+    <header class="bg-black/20 backdrop-blur-md border-b border-green-900 shadow-[0_0_10px_rgba(0,255,0,0.1)] z-20 flex-none p-4 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-3">
+            <!-- Renamed to 3D -->
+            <div class="bg-green-900 text-green-100 border border-green-500 p-1.5 rounded font-bold text-xs shadow-[0_0_5px_#0f0]" data-tip="System Version">3D</div>
+            <!-- Kept Title Intact -->
+            <h1 class="font-bold text-lg text-green-500 hidden sm:block tracking-wider uppercase text-shadow-[0_0_5px_#0f0]">PDF Viewer</h1>
+            
+            <!-- File Input -->
+            <label class="cursor-pointer hacker-btn px-3 py-1.5 rounded text-sm font-medium ml-4 flex items-center gap-2 group" data-tip="Initialize File Upload Protocol">
+                <svg class="group-hover:drop-shadow-[0_0_5px_#0f0] transition-all" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <span>Open File</span>
+                <input type="file" id="file-input" accept="application/pdf" class="hidden" />
+            </label>
+        </div>
+
+        <div id="controls" class="flex items-center gap-2 opacity-50 pointer-events-none transition-opacity duration-300">
+            <!-- Navigation -->
+            <div class="flex items-center bg-black rounded border border-green-900 p-1">
+                <button id="prev-page" class="hacker-btn p-1 rounded group" data-tip="Previous Page (Left Arrow)">
+                    <svg class="group-hover:drop-shadow-[0_0_5px_#0f0] transition-all" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+                </button>
+                <span class="px-2 text-xs font-medium tabular-nums text-green-400 flex items-center" data-tip="Current Page Index">
+                    <span id="page-num">0</span>/<span id="page-count">0</span>
+                </span>
+                <button id="next-page" class="hacker-btn p-1 rounded group" data-tip="Next Page (Right Arrow)">
+                    <svg class="group-hover:drop-shadow-[0_0_5px_#0f0] transition-all" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+                </button>
+            </div>
+
+            <!-- Separator -->
+            <div class="h-6 w-px bg-green-900 mx-1 hidden sm:block"></div>
+
+            <!-- Recenter / Reset View (Shrunk to Icon Only) -->
+            <button id="reset-view" class="hacker-btn p-1.5 rounded group hidden sm:flex" data-tip="Reset Viewport (0)">
+                <svg class="group-hover:drop-shadow-[0_0_5px_#0f0] transition-all" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+            </button>
+
+            <!-- Tools -->
+             <div class="flex items-center bg-black rounded border border-green-900 p-1 hidden sm:flex">
+                <button id="toggle-magnifier" class="hacker-btn px-2 py-1.5 rounded flex items-center gap-2 text-xs font-medium group" data-tip="Toggle 3D Enhancement">
+                    <svg class="group-hover:drop-shadow-[0_0_5px_#0f0] transition-all" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+                    <span>3D Focus</span>
+                </button>
+                <!-- Lens Shape Toggle -->
+                <button id="toggle-shape" class="hacker-btn p-1.5 ml-1 rounded hidden group" data-tip="Switch Lens Shape">
+                     <!-- Square Icon (shows when current is circle) -->
+                     <svg id="icon-square" class="group-hover:drop-shadow-[0_0_5px_#0f0] transition-all" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect></svg>
+                     <!-- Circle Icon (shows when current is square) -->
+                     <svg id="icon-circle" class="hidden group-hover:drop-shadow-[0_0_5px_#0f0] transition-all" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle></svg>
+                </button>
+            </div>
+
+            <!-- Zoom -->
+            <div class="flex items-center bg-black rounded border border-green-900 p-1 ml-2 hidden sm:flex">
+                <button id="zoom-out" class="hacker-btn p-1.5 rounded group" data-tip="Zoom Out (-)">
+                    <svg class="group-hover:drop-shadow-[0_0_5px_#0f0] transition-all" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+                </button>
+                <span id="zoom-level" class="px-2 text-sm font-medium tabular-nums w-16 text-center text-green-400" data-tip="Current Zoom Level">100%</span>
+                <button id="zoom-in" class="hacker-btn p-1.5 rounded group" data-tip="Zoom In (+)">
+                    <svg class="group-hover:drop-shadow-[0_0_5px_#0f0] transition-all" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+                </button>
+            </div>
+
+            <!-- Extras (Night Mode & Fullscreen) -->
+            <div class="flex items-center gap-1 ml-2 border-l border-green-900 pl-2">
+                <button id="toggle-night-mode" class="hacker-btn p-2 rounded group" data-tip="Toggle Night Mode">
+                    <svg class="group-hover:drop-shadow-[0_0_5px_#0f0] transition-all" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+                </button>
+                <button id="toggle-fullscreen" class="hacker-btn p-2 rounded group" data-tip="Toggle Fullscreen">
+                    <svg class="group-hover:drop-shadow-[0_0_5px_#0f0] transition-all" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-grow relative flex flex-col overflow-hidden transition-colors duration-300" id="main-area">
+        
+        <!-- Empty State / Drop Zone -->
+        <div id="drop-zone" class="absolute inset-0 z-10 flex flex-col items-center justify-center p-8 transition-all duration-200 border-4 border-dashed border-transparent m-4 rounded-xl">
+            <!-- Added id="drop-zone-card" and cursor-pointer to trigger clicks -->
+            <div id="drop-zone-card" class="hacker-card cursor-pointer text-center p-10 rounded-2xl max-w-md w-full transform transition-transform hover:scale-105 active:scale-95 duration-200 group" data-tip="Click to Upload PDF">
+                <div class="bg-black border border-green-500 w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-6 text-green-500 shadow-[0_0_10px_rgba(0,255,0,0.3)] group-hover:shadow-[0_0_20px_#0f0] transition-all">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+                </div>
+                <h2 class="text-2xl font-bold text-green-400 mb-2 tracking-widest uppercase text-shadow-[0_0_5px_#0f0]">Upload PDF</h2>
+                <p class="text-green-700 mb-6 font-mono text-sm">> Drag & drop file to initialize...</p>
+                <div class="text-xs text-green-900 font-mono bg-black border border-green-900 p-2 rounded">System: Mozilla PDF.js v3.11</div>
+                <!-- Updated Signature: 2x size (20px), bold, glowing -->
+                <div class="text-[20px] font-mono mt-4 tracking-wider font-bold text-glow-animated">built by b0untyf3tt</div>
+            </div>
+        </div>
+
+        <!-- Viewer Container (Transparent black to show rain) -->
+        <div id="pdf-container" class="absolute inset-0 overflow-auto flex justify-center p-8 hidden z-20 transition-opacity bg-black/90">
+            <div id="page-wrapper" class="relative shadow-[0_0_30px_rgba(0,0,0,0.8)] transition-transform duration-200 origin-top">
+                <canvas id="the-canvas" class="block bg-white rounded-sm cursor-crosshair"></canvas>
+            </div>
+        </div>
+
+        <!-- Loading Overlay -->
+        <div id="loader" class="absolute inset-0 bg-black/90 z-50 flex flex-col items-center justify-center hidden backdrop-blur-sm">
+            <div class="loading-spinner mb-4"></div>
+            <p class="text-green-500 font-mono animate-pulse tracking-widest">DECRYPTING...</p>
+        </div>
+
+        <!-- Error Message -->
+        <div id="error-message" class="hidden absolute top-4 left-1/2 transform -translate-x-1/2 bg-black border border-red-500 text-red-500 px-6 py-3 rounded shadow-[0_0_15px_#f00] z-50 flex items-center gap-3">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+            <span id="error-text">SYSTEM ERROR</span>
+            <button onclick="this.parentElement.classList.add('hidden')" class="ml-2 hover:text-red-300">&times;</button>
+        </div>
+    </main>
+
+    <!-- Magnifier Lens (Fixed position, moves with mouse) -->
+    <div id="magnifier" class="fixed hidden z-50 overflow-hidden">
+        <canvas id="magnifier-canvas" width="220" height="220"></canvas>
+    </div>
+
+    <script>
+        // --- State Management ---
+        const state = {
+            pdfDoc: null,
+            pageNum: 1,
+            pageRendering: false,
+            pageNumPending: null,
+            scale: 1.2,
+            canvas: document.getElementById('the-canvas'),
+            ctx: document.getElementById('the-canvas').getContext('2d'),
+            wrapper: document.getElementById('page-wrapper'),
+            magnifierEnabled: false,
+            magnificationLevel: 2.5,
+            nightMode: false,
+            lensShape: 'circle' // 'circle' or 'rectangle'
+        };
+
+        // --- UI Elements ---
+        const ui = {
+            body: document.body,
+            container: document.getElementById('pdf-container'),
+            dropZone: document.getElementById('drop-zone'),
+            dropZoneCard: document.getElementById('drop-zone-card'),
+            loader: document.getElementById('loader'),
+            fileInput: document.getElementById('file-input'),
+            controls: document.getElementById('controls'),
+            pageNum: document.getElementById('page-num'),
+            pageCount: document.getElementById('page-count'),
+            zoomLevel: document.getElementById('zoom-level'),
+            prevBtn: document.getElementById('prev-page'),
+            nextBtn: document.getElementById('next-page'),
+            zoomInBtn: document.getElementById('zoom-in'),
+            zoomOutBtn: document.getElementById('zoom-out'),
+            resetBtn: document.getElementById('reset-view'),
+            magnifierBtn: document.getElementById('toggle-magnifier'),
+            shapeBtn: document.getElementById('toggle-shape'),
+            iconSquare: document.getElementById('icon-square'),
+            iconCircle: document.getElementById('icon-circle'),
+            magnifier: document.getElementById('magnifier'),
+            magnifierCanvas: document.getElementById('magnifier-canvas'),
+            nightModeBtn: document.getElementById('toggle-night-mode'),
+            fullscreenBtn: document.getElementById('toggle-fullscreen'),
+            errorMsg: document.getElementById('error-message'),
+            errorText: document.getElementById('error-text'),
+            tooltip: document.getElementById('system-tooltip')
+        };
+
+        // --- Matrix Rain Effect ---
+        function initMatrix() {
+            const canvas = document.getElementById('matrix-canvas');
+            const ctx = canvas.getContext('2d');
+
+            let width = canvas.width = window.innerWidth;
+            let height = canvas.height = window.innerHeight;
+
+            const cols = Math.floor(width / 20) + 1;
+            const ypos = Array(cols).fill(0);
+
+            // Matrix characters (Katakana + Latin)
+            const chars = 'アァカサタナハマヤャラワガザダバパイィキシチニヒミリヰギジヂビピウゥクスツヌフムユュルグズブヅプエェケセテネヘメレヱゲゼデベペオォコソトノホモヨョロヲゴゾドボポヴッン0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+            function matrix() {
+                // Draw a semi-transparent black rectangle to create fade effect
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.05)';
+                ctx.fillRect(0, 0, width, height);
+
+                ctx.fillStyle = '#0F0';
+                ctx.font = '15px monospace';
+
+                ypos.forEach((y, ind) => {
+                    const text = chars.charAt(Math.floor(Math.random() * chars.length));
+                    const x = ind * 20;
+                    ctx.fillText(text, x, y);
+
+                    // Randomly reset column to top
+                    if (y > height + Math.random() * 10000) {
+                        ypos[ind] = 0;
+                    } else {
+                        ypos[ind] = y + 20;
+                    }
+                });
+            }
+
+            const interval = setInterval(matrix, 50);
+
+            // Resize handle
+            window.addEventListener('resize', () => {
+                width = canvas.width = window.innerWidth;
+                height = canvas.height = window.innerHeight;
+                // Re-initialize columns if width increases significantly
+                if (Math.floor(width / 20) + 1 > ypos.length) {
+                     const newCols = Math.floor(width / 20) + 1 - ypos.length;
+                     for(let i=0; i<newCols; i++) ypos.push(0);
+                }
+            });
+        }
+        
+        // Start Matrix on load
+        initMatrix();
+
+        // --- Core PDF Functions ---
+
+        /**
+         * Render the page specified by state.pageNum
+         */
+        function renderPage(num) {
+            state.pageRendering = true;
+            ui.loader.classList.remove('hidden');
+
+            // Fetch page
+            state.pdfDoc.getPage(num).then(function(page) {
+                const viewport = page.getViewport({scale: state.scale});
+                
+                // Set dimensions
+                state.canvas.height = viewport.height;
+                state.canvas.width = viewport.width;
+
+                // Render Context
+                const renderContext = {
+                    canvasContext: state.ctx,
+                    viewport: viewport
+                };
+                
+                const renderTask = page.render(renderContext);
+
+                // Wait for render to finish
+                renderTask.promise.then(function() {
+                    state.pageRendering = false;
+                    ui.loader.classList.add('hidden');
+                    
+                    if (state.pageNumPending !== null) {
+                        renderPage(state.pageNumPending);
+                        state.pageNumPending = null;
+                    }
+                }).catch(err => {
+                    // Canvas errors are often due to cancellation, ignore simple ones
+                    console.log("Render warning:", err);
+                    state.pageRendering = false;
+                    ui.loader.classList.add('hidden');
+                });
+            });
+
+            // Update UI counters
+            ui.pageNum.textContent = num;
+            ui.prevBtn.disabled = num <= 1;
+            ui.nextBtn.disabled = num >= state.pdfDoc.numPages;
+        }
+
+        /**
+         * If another page rendering in progress, wait until the rendering is
+         * finised. Otherwise, execute rendering immediately.
+         */
+        function queueRenderPage(num) {
+            if (state.pageRendering) {
+                state.pageNumPending = num;
+            } else {
+                renderPage(num);
+            }
+        }
+
+        function onPrevPage() {
+            if (state.pageNum <= 1) return;
+            state.pageNum--;
+            queueRenderPage(state.pageNum);
+        }
+
+        function onNextPage() {
+            if (state.pageNum >= state.pdfDoc.numPages) return;
+            state.pageNum++;
+            queueRenderPage(state.pageNum);
+        }
+
+        function onZoomIn() {
+            if(state.scale >= 3.0) return;
+            state.scale += 0.2;
+            updateZoomUI();
+            queueRenderPage(state.pageNum);
+        }
+
+        function onZoomOut() {
+            if(state.scale <= 0.6) return;
+            state.scale -= 0.2;
+            updateZoomUI();
+            queueRenderPage(state.pageNum);
+        }
+
+        function onResetView() {
+            state.scale = 1.0;
+            updateZoomUI();
+            queueRenderPage(state.pageNum);
+            // Center the container
+            ui.container.scrollTo({
+                top: 0,
+                left: 0,
+                behavior: 'smooth'
+            });
+        }
+
+        function toggleNightMode() {
+            state.nightMode = !state.nightMode;
+            if (state.nightMode) {
+                ui.body.classList.add('night-mode-active');
+                ui.nightModeBtn.classList.add('btn-active');
+            } else {
+                ui.body.classList.remove('night-mode-active');
+                ui.nightModeBtn.classList.remove('btn-active');
+            }
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                // Wrap in try/catch (promise catch) to handle iframe permission errors
+                document.documentElement.requestFullscreen().catch(err => {
+                    console.warn("Fullscreen blocked by permissions policy:", err);
+                    showError("Fullscreen is not supported in this preview mode.");
+                });
+            } else {
+                if (document.exitFullscreen) {
+                    document.exitFullscreen().catch(err => console.warn(err));
+                }
+            }
+        }
+
+        function updateZoomUI() {
+            ui.zoomLevel.textContent = Math.round(state.scale * 100) + '%';
+        }
+
+        function showError(msg) {
+            ui.errorText.textContent = msg;
+            ui.errorMsg.classList.remove('hidden');
+            setTimeout(() => ui.errorMsg.classList.add('hidden'), 5000);
+        }
+
+        /**
+         * Load PDF from ArrayBuffer
+         */
+        function loadPDF(data) {
+            ui.loader.classList.remove('hidden');
+            
+            // Loading document
+            pdfjsLib.getDocument(data).promise.then(function(pdfDoc_) {
+                state.pdfDoc = pdfDoc_;
+                ui.pageCount.textContent = state.pdfDoc.numPages;
+                state.pageNum = 1;
+                
+                // Switch UI Mode
+                ui.dropZone.classList.add('hidden');
+                ui.container.classList.remove('hidden');
+                ui.controls.classList.remove('opacity-50', 'pointer-events-none');
+                
+                // Reset Zoom
+                state.scale = 1.2;
+                updateZoomUI();
+
+                renderPage(state.pageNum);
+            }, function (reason) {
+                // PDF loading error
+                console.error(reason);
+                ui.loader.classList.add('hidden');
+                showError("Invalid or corrupted PDF file.");
+            });
+        }
+
+        // --- Magnifier Logic ---
+
+        function toggleMagnifier() {
+            state.magnifierEnabled = !state.magnifierEnabled;
+            if (state.magnifierEnabled) {
+                ui.magnifierBtn.classList.add('btn-active');
+                state.canvas.style.cursor = 'none'; 
+                // Show shape toggle
+                ui.shapeBtn.classList.remove('hidden');
+            } else {
+                ui.magnifierBtn.classList.remove('btn-active');
+                ui.magnifier.classList.add('hidden');
+                state.canvas.style.cursor = 'default';
+                // Hide shape toggle when magnifier is off
+                ui.shapeBtn.classList.add('hidden');
+            }
+        }
+
+        function toggleShape() {
+            if (state.lensShape === 'circle') {
+                // Switch to Rectangle
+                state.lensShape = 'rectangle';
+                // Update UI Icons
+                ui.iconSquare.classList.add('hidden');
+                ui.iconCircle.classList.remove('hidden');
+                
+                // Update CSS Dimensions
+                ui.magnifier.style.width = '300px';
+                ui.magnifier.style.height = '120px';
+                ui.magnifier.style.borderRadius = '12px';
+                
+                // Update Canvas Dimensions
+                ui.magnifierCanvas.width = 300;
+                ui.magnifierCanvas.height = 120;
+            } else {
+                // Switch to Circle
+                state.lensShape = 'circle';
+                // Update UI Icons
+                ui.iconCircle.classList.add('hidden');
+                ui.iconSquare.classList.remove('hidden');
+                
+                // Update CSS Dimensions
+                ui.magnifier.style.width = '220px';
+                ui.magnifier.style.height = '220px';
+                ui.magnifier.style.borderRadius = '50%';
+                
+                // Update Canvas Dimensions
+                ui.magnifierCanvas.width = 220;
+                ui.magnifierCanvas.height = 220;
+            }
+        }
+
+        function updateMagnifier(e) {
+            if (!state.magnifierEnabled || !state.pdfDoc || state.pageRendering) return;
+            
+            // 1. Get Mouse relative to the main PDF Canvas
+            const bounds = state.canvas.getBoundingClientRect();
+            const mouseX = e.clientX - bounds.left;
+            const mouseY = e.clientY - bounds.top;
+
+            // 2. Check if mouse is inside the canvas area
+            if (mouseX < 0 || mouseY < 0 || mouseX > bounds.width || mouseY > bounds.height) {
+                ui.magnifier.classList.add('hidden');
+                state.canvas.style.cursor = 'default';
+                return;
+            } else {
+                ui.magnifier.classList.remove('hidden');
+                state.canvas.style.cursor = 'none';
+            }
+
+            // 3. Position the Magnifier Glass (Centered on mouse)
+            // We use fixed positioning on the body, so e.clientX/Y works perfectly
+            ui.magnifier.style.left = e.clientX + 'px';
+            ui.magnifier.style.top = e.clientY + 'px';
+
+            // 4. Draw the magnified content
+            const mCtx = ui.magnifierCanvas.getContext('2d');
+            
+            // Support separate width/height for rectangle
+            const magW = ui.magnifierCanvas.width;
+            const magH = ui.magnifierCanvas.height;
+            
+            // Calculate scale ratio between internal canvas pixels and CSS display pixels
+            const scaleX = state.canvas.width / bounds.width;
+            const scaleY = state.canvas.height / bounds.height;
+
+            // Calculate the source area to capture
+            // We want to capture an area smaller than the lens size (by the magnification factor)
+            const captureVisualW = magW / state.magnificationLevel;
+            const captureVisualH = magH / state.magnificationLevel;
+            
+            const captureW = captureVisualW * scaleX;
+            const captureH = captureVisualH * scaleY;
+
+            // The center of the capture area should be the mouse position (converted to internal pixels)
+            const srcCenterX = mouseX * scaleX;
+            const srcCenterY = mouseY * scaleY;
+
+            const srcX = srcCenterX - (captureW / 2);
+            const srcY = srcCenterY - (captureH / 2);
+
+            // Clear
+            mCtx.clearRect(0, 0, magW, magH);
+            
+            // Fill Background (Paper color)
+            // In matrix mode, we might want this to be dark? 
+            // Standard behavior: Paper is white.
+            mCtx.fillStyle = 'white';
+            mCtx.fillRect(0, 0, magW, magH);
+
+            // Apply Filters for "3D Pop" effect
+            // We increase contrast to make text bolder/darker, and saturation to make colors pop
+            mCtx.save();
+            mCtx.filter = 'contrast(1.4) saturate(1.2) brightness(1.02)';
+            
+            // Draw slice from source to destination
+            mCtx.drawImage(state.canvas, 
+                srcX, srcY, captureW, captureH,  // Source Rect
+                0, 0, magW, magH                 // Dest Rect
+            );
+            mCtx.restore();
+        }
+
+        // --- Custom Tooltip Logic ---
+        document.addEventListener('mouseover', (e) => {
+            const target = e.target.closest('[data-tip]');
+            if (target) {
+                ui.tooltip.textContent = target.getAttribute('data-tip');
+                ui.tooltip.style.display = 'block';
+            }
+        });
+
+        document.addEventListener('mouseout', (e) => {
+            const target = e.target.closest('[data-tip]');
+            if (target) {
+                ui.tooltip.style.display = 'none';
+            }
+        });
+
+        document.addEventListener('mousemove', (e) => {
+            if (ui.tooltip.style.display === 'block') {
+                const x = e.clientX + 15;
+                const y = e.clientY + 15;
+                
+                // Prevent going off screen right/bottom
+                const tipRect = ui.tooltip.getBoundingClientRect();
+                const maxX = window.innerWidth - tipRect.width - 10;
+                const maxY = window.innerHeight - tipRect.height - 10;
+
+                ui.tooltip.style.left = Math.min(x, maxX) + 'px';
+                ui.tooltip.style.top = Math.min(y, maxY) + 'px';
+            }
+        });
+
+        // --- Event Listeners ---
+
+        ui.prevBtn.addEventListener('click', onPrevPage);
+        ui.nextBtn.addEventListener('click', onNextPage);
+        ui.zoomInBtn.addEventListener('click', onZoomIn);
+        ui.zoomOutBtn.addEventListener('click', onZoomOut);
+        ui.resetBtn.addEventListener('click', onResetView);
+        ui.magnifierBtn.addEventListener('click', toggleMagnifier);
+        ui.shapeBtn.addEventListener('click', toggleShape);
+        ui.nightModeBtn.addEventListener('click', toggleNightMode);
+        ui.fullscreenBtn.addEventListener('click', toggleFullscreen);
+
+        // Drop Zone Click (Trigger File Input)
+        ui.dropZoneCard.addEventListener('click', () => ui.fileInput.click());
+
+
+        // Magnifier Move Listeners (Attached to canvas for precision)
+        state.canvas.addEventListener('mousemove', updateMagnifier);
+        // Hide if mouse leaves the canvas area
+        state.canvas.addEventListener('mouseleave', () => {
+            if(state.magnifierEnabled) ui.magnifier.classList.add('hidden');
+        });
+
+        // Keyboard Shortcuts
+        document.addEventListener('keydown', (e) => {
+            if (state.pdfDoc) {
+                if (e.key === 'ArrowRight') onNextPage();
+                if (e.key === 'ArrowLeft') onPrevPage();
+                if (e.key === '+' || e.key === '=') onZoomIn();
+                if (e.key === '-') onZoomOut();
+                if (e.key === '0') onResetView();
+            }
+        });
+
+
+        // File Input Handle
+        ui.fileInput.addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            if (file.type !== 'application/pdf') {
+                showError("Please select a valid PDF file.");
+                return;
+            }
+            const fileReader = new FileReader();
+            fileReader.onload = function() {
+                const typedarray = new Uint8Array(this.result);
+                loadPDF(typedarray);
+            };
+            fileReader.readAsArrayBuffer(file);
+        });
+
+        // Drag and Drop Handle
+        const dropZoneBox = document.querySelector('body'); 
+
+        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+            dropZoneBox.addEventListener(eventName, preventDefaults, false);
+        });
+
+        function preventDefaults(e) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+
+        ['dragenter', 'dragover'].forEach(eventName => {
+            dropZoneBox.addEventListener(eventName, highlight, false);
+        });
+
+        ['dragleave', 'drop'].forEach(eventName => {
+            dropZoneBox.addEventListener(eventName, unhighlight, false);
+        });
+
+        function highlight(e) {
+            ui.dropZone.classList.add('bg-green-900/20');
+            ui.dropZoneCard.classList.add('drag-active');
+        }
+
+        function unhighlight(e) {
+            ui.dropZone.classList.remove('bg-green-900/20');
+            ui.dropZoneCard.classList.remove('drag-active');
+        }
+
+        dropZoneBox.addEventListener('drop', handleDrop, false);
+
+        function handleDrop(e) {
+            const dt = e.dataTransfer;
+            const files = dt.files;
+            
+            if (files.length > 0) {
+                const file = files[0];
+                if (file.type !== 'application/pdf') {
+                    showError("Please drop a valid PDF file.");
+                    return;
+                }
+                const fileReader = new FileReader();
+                fileReader.onload = function() {
+                    const typedarray = new Uint8Array(this.result);
+                    loadPDF(typedarray);
+                };
+                fileReader.readAsArrayBuffer(file);
+            }
+        }
+    </script>
+</body>
+</html>
